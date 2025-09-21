@@ -1,0 +1,5 @@
+streamlit
+requests
+gradio_client
+Pillow
+streamlit-mic-recorder
