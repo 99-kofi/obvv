@@ -130,10 +130,12 @@ if audio_info and audio_info['bytes']:
                 tmp_audio_filepath = tmp_audio_file.name
 
             if stt_client:
+                # --- THIS IS THE CORRECTED SECTION ---
+                # The 'language' parameter is removed as the API does not support it.
+                # Whisper will auto-detect the language.
                 result = stt_client.predict(
                     inputs=handle_file(tmp_audio_filepath),
                     task="transcribe",
-                    language="ak",  # Specify Akan language for better accuracy
                     api_name="/predict"
                 )
                 transcribed_text = result if isinstance(result, str) else str(result)
