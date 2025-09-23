@@ -1,23 +1,23 @@
 # obala_twi_app.py
-# Streamlit-based OBALA TWI chat with Gemini, local Whisper, and Text-to-Speech
+# Streamlit-based OBALA TWI chat with Gemini and Text-to-Speech output (Twi Error Messages)
 # NOTE: This file contains a HARDCODED API KEY PLACEHOLDER for demo purposes.
 # For production, store the key in an environment variable instead.
 
 import streamlit as st
 import requests
 import json
+from gradio_client import Client, handle_file
 import os
 import logging
 from PIL import Image
 import tempfile
 from streamlit_mic_recorder import mic_recorder
-import whisper
-from gradio_client import Client, handle_file
 
 # --- Configuration ---
 GEMINI_API_KEY = "AIzaSyDpAmrLDJjDTKi7TD-IS3vqQlBAYVrUbv4" # <-- IMPORTANT: REPLACE THIS
 MODEL_NAME = "gemini-2.0-flash"
 TTS_MODEL = "Ghana-NLP/Southern-Ghana-TTS-Public"
+STT_MODEL = "openai/whisper" # Using the public openai/whisper Gradio Space
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -25,8 +25,8 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(
 # --- Twi Error Messages ---
 TWI_ERRORS = {
     "TTS_CONNECTION_FAILED": "Mepakyɛw, me nsa nka kasa adwinnadeɛ no mprempren. Bɔ mmɔden bio akyire yi.",
-    "WHISPER_TRANSCRIPTION_FAILED": "Mepakyɛw, mantumi ante deɛ wokaeɛ no yie. Bɔ mmɔden bio.",
-    "GEMINI_CLEANUP_FAILED": "Mepakyɛw, m'adwene mu nna hɔ yie seesei a mɛtumi atete asɛm no mu.",
+    "STT_CONNECTION_FAILED": "Mepakyɛw, adwinnadeɛ a ɛsesɛ nne mu no nnyɛ adwuma seesei.",
+    "TRANSCRIPTION_FAILED": "Mepakyɛw, mantumi ante deɛ wokaeɛ no yie. Bɔ mmɔden bio.",
     "GEMINI_API_FAILED": "Mepakyɛw, m'atwerɛ adwinnadeɛ no anyɛ adwuma yie. Bɔ mmɔden bio.",
     "AUDIO_GENERATION_FAILED": "Mepakyɛw, asɛm ato me wɔ ɛnne no a mɛpagya mu. Mantumi anyɛ no yie.",
     "INVALID_AUDIO_PATH": "Kasa adwinnadeɛ no de biribi a ɛnsɛ amena me. Mantumi annye ɛnne no.",
@@ -66,13 +66,12 @@ def init_tts_client():
         return None
 
 @st.cache_resource
-def init_whisper_model():
-    """Loads the Whisper model once and caches it."""
+def init_stt_client():
     try:
-        return whisper.load_model("small") # "base" is faster, "medium" is more accurate
+        return Client(STT_MODEL)
     except Exception as e:
-        logging.error(f"Failed to load Whisper model: {e}")
-        st.error("Could not load the transcription model. Please check your installation.")
+        logging.error(f"STT client (Whisper) connection failed: {e}")
+        st.error(TWI_ERRORS["STT_CONNECTION_FAILED"])
         return None
 
 def translate_text(text_to_translate, target_language="English"):
@@ -91,7 +90,7 @@ def translate_text(text_to_translate, target_language="English"):
 
 # --- App Initialization ---
 tts_client = init_tts_client()
-whisper_model = init_whisper_model()
+stt_client = init_stt_client()
 
 if "messages" not in st.session_state:
     st.session_state.messages = [{"role": "assistant", "content": "Afehyia pa! Me din de OBALA. Mɛtumi aboa wo sɛn?"}]
@@ -121,46 +120,31 @@ audio_info = mic_recorder(start_prompt="🎤 Kasa (Speak)", stop_prompt="⏹️ 
 prompt = st.chat_input("Kyerɛw wo asɛm... (Type your message...)")
 
 # Handle voice input
-if audio_info and audio_info['bytes'] and whisper_model:
+if audio_info and audio_info['bytes']:
     audio_bytes = audio_info['bytes']
-    with st.spinner("Meresesɛ wo nne mu... (Transcribing and cleaning audio...)"):
+    with st.spinner("Meresesɛ wo nne mu... (Transcribing with Whisper...)"):
         transcribed_text = ""
         try:
             with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as tmp_audio_file:
                 tmp_audio_file.write(audio_bytes)
                 tmp_audio_filepath = tmp_audio_file.name
 
-            # 1. Transcribe Twi audio with Whisper
-            whisper_result = whisper_model.transcribe(tmp_audio_filepath, language="ak")
-            raw_transcript = whisper_result["text"]
-            
-            if not raw_transcript.strip():
-                raise ValueError("Whisper produced an empty transcript.")
+            if stt_client:
+                result = stt_client.predict(
+                    inputs=handle_file(tmp_audio_filepath),
+                    task="transcribe",
+                    language="ak",  # Specify Akan language for better accuracy
+                    api_name="/predict"
+                )
+                transcribed_text = result if isinstance(result, str) else str(result)
 
-            # 2. Clean transcription with Gemini
-            cleanup_prompt = f"""You are a Twi language assistant. The following is a noisy Twi transcription from speech-to-text. Please correct spelling, grammar, and normalize it into a single line of standard Twi. Do not add any other text, just the corrected Twi sentence.
-
-Twi transcription: {raw_transcript}
-Corrected Twi:"""
-
-            payload = {"contents": [{"parts": [{"text": cleanup_prompt}]}]}
-            api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_NAME}:generateContent?key={GEMINI_API_KEY}"
-            res = requests.post(api_url, headers={"Content-Type": "application/json"}, data=json.dumps(payload))
-            res.raise_for_status()
-            data = res.json()
-            cleaned_twi = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-            
-            if not cleaned_twi.strip():
-                raise ValueError("Gemini cleanup produced an empty result.")
-                
-            transcribed_text = cleaned_twi.strip()
             os.remove(tmp_audio_filepath)
 
         except Exception as e:
             logging.error(f"An unexpected transcription error occurred: {e}")
-            st.error(TWI_ERRORS["WHISPER_TRANSCRIPTION_FAILED"])
+            st.error(TWI_ERRORS["TRANSCRIPTION_FAILED"])
 
-        if transcribed_text:
+        if transcribed_text and transcribed_text.strip():
             st.session_state.messages.append({"role": "user", "content": transcribed_text})
             st.rerun()
 
