@@ -17,7 +17,7 @@ from streamlit_mic_recorder import mic_recorder
 GEMINI_API_KEY = "AIzaSyDpAmrLDJjDTKi7TD-IS3vqQlBAYVrUbv4" # <-- IMPORTANT: REPLACE THIS
 MODEL_NAME = "gemini-2.0-flash"
 TTS_MODEL = "Ghana-NLP/Southern-Ghana-TTS-Public"
-STT_MODEL = "openai/whisper" # Using the public openai/whisper Gradio Space for raw transcription
+STT_MODEL = "DarliAI/Evaluation" # <-- Using the specialized DarliAI Twi model
 
 # Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(levelname)s - %(message)s')
@@ -68,7 +68,7 @@ def init_tts_client():
 def init_stt_client():
     try: return Client(STT_MODEL)
     except Exception as e:
-        logging.error(f"STT client (Whisper) connection failed: {e}")
+        logging.error(f"STT client (DarliAI) connection failed: {e}")
         st.error(TWI_ERRORS["STT_CONNECTION_FAILED"])
         return None
 
@@ -120,56 +120,24 @@ prompt = st.chat_input("Kyerɛw wo asɛm... (Type your message...)")
 # Handle voice input
 if audio_info and audio_info['bytes']:
     audio_bytes = audio_info['bytes']
-    with st.spinner("Meresesɛ wo nne mu... (Transcribing and cleaning audio...)"):
+    with st.spinner("Meresesɛ wo nne mu... (Transcribing...)"):
         transcribed_text = ""
         try:
             with tempfile.NamedTemporaryFile(delete=False, suffix=".webm") as tmp_audio_file:
                 tmp_audio_file.write(audio_bytes)
                 tmp_audio_filepath = tmp_audio_file.name
 
-            # --- STEP 1: Get raw transcription from Whisper ---
-            raw_transcript = ""
             if stt_client:
-                raw_transcript = stt_client.predict(
-                    inputs=handle_file(tmp_audio_filepath),
-                    task="transcribe",
-                    api_name="/predict"
+                # --- THIS IS THE CORRECTED SECTION ---
+                # Using the precise API signature for DarliAI/Evaluation
+                result = stt_client.predict(
+                    audio_path=handle_file(tmp_audio_filepath),
+                    language="Akan (Asante Twi)",
+                    api_name="/_transcribe_and_store"
                 )
+                transcribed_text = result if isinstance(result, str) else str(result)
+
             os.remove(tmp_audio_filepath)
-
-            if not raw_transcript or not raw_transcript.strip():
-                raise ValueError("Whisper produced an empty or invalid transcript.")
-
-            # --- STEP 2: Clean the transcription with Gemini using the specified prompt ---
-            cleanup_prompt = f"""You are a Twi language assistant.
-The following is a noisy Twi transcription from speech-to-text.
-Please correct spelling, grammar, and normalize it in standard Twi.
-Also provide an English translation.
-
-Twi transcription: {raw_transcript}
-"""
-            payload = {"contents": [{"parts": [{"text": cleanup_prompt}]}]}
-            api_url = f"https://generativelanguage.googleapis.com/v1beta/models/{MODEL_NAME}:generateContent?key={GEMINI_API_KEY}"
-            res = requests.post(api_url, headers={"Content-Type": "application/json"}, data=json.dumps(payload))
-            res.raise_for_status()
-            data = res.json()
-            gemini_output = data.get("candidates", [{}])[0].get("content", {}).get("parts", [{}])[0].get("text", "")
-            
-            # Parse the response to extract just the Twi part for the chat
-            cleaned_twi = ""
-            for line in gemini_output.split('\n'):
-                if 'twi:' in line.lower() or 'corrected:' in line.lower():
-                    cleaned_twi = line.split(':', 1)[1].strip()
-                    break
-            
-            # Fallback if parsing fails
-            if not cleaned_twi:
-                # A simple heuristic: assume the first non-empty line is the Twi part
-                non_empty_lines = [line for line in gemini_output.split('\n') if line.strip()]
-                if non_empty_lines:
-                    cleaned_twi = non_empty_lines[0]
-
-            transcribed_text = cleaned_twi.strip() if cleaned_twi else raw_transcript # Use raw if cleanup fails
 
         except Exception as e:
             logging.error(f"An unexpected transcription error occurred: {e}")
